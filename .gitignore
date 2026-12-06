@@ -1,0 +1,15 @@
+.env
+.venv/
+.venv*/
+__pycache__/
+*.py[cod]
+*.db
+uploads/*
+!uploads/.gitkeep
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/.pytest_cache/
+node_modules/
+dist/
+frontend/tsconfig.tsbuildinfo
+.pytest_cache/

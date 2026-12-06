@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-civictax}
+      POSTGRES_USER: ${POSTGRES_USER:-civictax}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_this_local_password}
+    ports: ["5432:5432"]
+    volumes: ["civictax_pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-civictax} -d ${POSTGRES_DB:-civictax}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-civictax}:${POSTGRES_PASSWORD:-change_this_local_password}@db:5432/${POSTGRES_DB:-civictax}
+      JWT_SECRET: ${JWT_SECRET:-change-me-demo-secret}
+      CORS_ORIGINS: http://localhost:5173
+      SEED_DEMO_USERS: ${SEED_DEMO_USERS:-true}
+      DEMO_TAXPAYER_PASSWORD: ${DEMO_TAXPAYER_PASSWORD:-TaxpayerDemo!2026}
+      DEMO_OFFICER_PASSWORD: ${DEMO_OFFICER_PASSWORD:-OfficerDemo!2026}
+    ports: ["8000:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+  frontend:
+    build: ./frontend
+    environment:
+      VITE_API_URL: /api
+      API_PROXY_TARGET: http://backend:8000
+    ports: ["5173:5173"]
+    depends_on: [backend]
+volumes:
+  civictax_pg:
