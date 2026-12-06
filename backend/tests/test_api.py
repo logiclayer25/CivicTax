@@ -85,8 +85,33 @@ def test_synthetic_pdf_and_image_upload_verification_and_correction():
             inputs['amount']=9600
             corrected=client.patch(f"/api/documents/{data['id']}/correct",headers=h,json={'category':'property','fields':inputs})
             verified=client.post(f"/api/documents/{data['id']}/verify",headers=h,json={'category':'property','inputs':inputs})
-            assert verified.status_code==200 and verified.json()['status']=='Verified'
+            assert verified.status_code==200 and verified.json()['status']=='Requires manual review'
+            assert verified.json()['expected_values']['reference_available'] is False
             linked=client.post(f"/api/documents/{data['id']}/verify",headers=h,json={'category':'property','reference_record_id':reference['record_id']})
-            assert linked.status_code==200 and linked.json()['expected_values']['compared_to']=='saved assessment'
+            assert linked.status_code==200 and linked.json()['expected_values']['compared_to']=='matched saved assessment'
             outcomes.append(data['status'])
         assert len(outcomes)==2
+
+def test_bbmp_receipt_correction_matches_property_id_and_keeps_manual_review():
+    fields={'application_number':'1600372077','receipt_number':'24251312530','financial_year':'2024-2025','ward':'82 - Garudacharpalya','owner':'S Ramesh Kumar and Devi B','property_address':'No 30 Shetty Layout, Garudachar Palya Main Road','old_pid':'97','payment_date':'16-04-2024','property_tax':1862.40,'cesses':484.22,'total_tax':2346.62,'rebate':117.33,'penalty':0,'interest':0,'swm_cess':120,'net_tax_paid':2349.0,'balance_tax_paid':2349.0,'amount':2349.0,'tax_category':'property'}
+    with TestClient(app) as client:
+        auth=client.post('/api/auth/register',json={'email':'bbmp@example.com','name':'BBMP User','password':'password123'}).json()
+        h={'Authorization':f"Bearer {auth['access_token']}"}
+        assessment=client.post('/api/tax/calculate',headers=h,json={'category':'property','inputs':{'built_up_area':1000,'property_id':'97','application_number':'1600372077','receipt_number':'24251312530'},'save':True}).json()
+        upload=client.post('/api/documents',headers=h,files={'file':('receipt.png',b'not-an-image','image/png')})
+        assert upload.status_code==200
+        corrected=client.patch(f"/api/documents/{upload.json()['id']}/correct",headers=h,json={'category':'property','fields':fields})
+        assert corrected.status_code==200
+        checked=client.post(f"/api/documents/{upload.json()['id']}/verify",headers=h,json={'category':'property','inputs':fields})
+        assert checked.status_code==200
+        result=checked.json()
+        assert result['status']=='Requires manual review'
+        assert result['expected_values']['matched_record']['id']==assessment['record_id']
+        assert result['expected_values']['matched_record']['matched_by']=='application_number'
+        assert result['expected_values']['reference_available'] is True
+        checks={item['name']:item for item in result['expected_values']['arithmetic_checks']}
+        assert checks['net_paid_components']['difference']==-0.29
+        receipt_match=client.post(f"/api/documents/{upload.json()['id']}/verify",headers=h,json={'category':'property','inputs':{**fields,'application_number':None}}).json()
+        assert receipt_match['expected_values']['matched_record']['matched_by']=='receipt_number'
+        pid_match=client.post(f"/api/documents/{upload.json()['id']}/verify",headers=h,json={'category':'property','inputs':{**fields,'application_number':None,'receipt_number':None}}).json()
+        assert pid_match['expected_values']['matched_record']['matched_by']=='old_pid'

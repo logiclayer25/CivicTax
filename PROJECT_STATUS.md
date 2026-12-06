@@ -30,11 +30,13 @@ Compose seeds demo passwords shown in README and supports environment overrides.
 ## Tests and verification
 
 - Dataset generator and validation script ran successfully; all four CSVs have exactly 30 labeled records.
-- Backend tests: 14 passed (tax formulas and regime behavior, auth, role permissions, all calculator endpoints, persistence/aggregates, CSV downloads, real OCR for synthetic PDF/image bills, missing-input handling, discrepancy detection, calculation match, officer review, simulated payment, and PDF reports/receipt).
-- Alembic SQLite upgrade/current succeeded at `002_verification_results`. PostgreSQL could not be run because Docker is absent and no local PostgreSQL server is listening.
+- Backend tests: 20 passed across the complete suite, including tax formulas/regime behavior, auth and role permissions, calculator endpoints, persistence/aggregates, CSV downloads, OCR for synthetic PDF/image bills, BBMP label/table parsing, per-field confidence, arithmetic discrepancy handling, reference matching, correction workflow, officer review, simulated payments, and PDF reports/receipts).
+- Alembic SQLite upgrade/current succeeded at `003_document_field_confidences` (per-field OCR confidence persistence). PostgreSQL could not be run because Docker is absent and no local PostgreSQL server is listening.
 - Frontend production build passed after upgrading React Router; `npm audit` reports 0 vulnerabilities. Vite reports a 683 kB minified JavaScript chunk warning.
 - Fixed the browser registration connection error by proxying same-origin `/api` requests through Vite; `/api/health` returned HTTP 200 through both `127.0.0.1:5173` and `localhost:5173`.
 - Live smoke run passed: registration/login, four calculations, image OCR (0.991 confidence; INR 12,500 extracted), discrepancy result, simulated payment, assessment/verification/receipt PDFs, and CSV download. API health and frontend both returned HTTP 200. The computer-use browser host was unavailable, so a visual browser walkthrough was not completed; API integration tests cover the workflow.
+
+- BBMP receipt parser regression uses the supplied field values as OCR text, including the ₹0.29 net-payment arithmetic difference. The original BBMP receipt image/PDF was not attached, so OCR against that exact source document was not re-run.
 
 ## Commands
 

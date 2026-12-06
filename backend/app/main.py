@@ -13,7 +13,7 @@ from reportlab.pdfgen import canvas
 from .database import Base, engine, get_db
 from .models import User, Record, TaxRule, Document, Payment, AuditLog, Ward, DatasetRow, VerificationResult
 from .tax import calculate, simulate_payment
-from .ocr import extract_fields, verify_calculation
+from .ocr import extract_fields_detailed, verify_calculation
 
 SECRET = os.getenv("JWT_SECRET", "local-demo-secret-change-before-deployment")
 ALGORITHM = "HS256"
@@ -161,7 +161,7 @@ async def upload(file:UploadFile=File(...),user=Depends(current_user),db:Session
     content=await file.read()
     if len(content)>10*1024*1024:raise HTTPException(413,"Maximum upload size is 10 MB")
     path=UPLOAD_DIR/f"{uuid.uuid4().hex}{ext}";path.write_bytes(content)
-    text="";confidence=0.0;category="unknown";status="Requires manual review";fields={}
+    text="";confidence=0.0;category="unknown";status="Requires manual review";fields={};field_confidences={}
     try:
         global OCR_ENGINE
         import cv2
@@ -186,13 +186,15 @@ async def upload(file:UploadFile=File(...),user=Depends(current_user),db:Session
                 for item in (row or []):
                     if item and len(item)>1:lines.append((item[1][0],float(item[1][1])))
         text="\n".join(t for t,_ in lines); confidence=round(sum(c for _,c in lines)/len(lines),3) if lines else 0
-        category,fields=extract_fields(text)
-        status="Potential discrepancy" if confidence>.65 and fields.get("amount") is not None else "Missing information"
+        category,fields,field_confidences=extract_fields_detailed(text,[c for _,c in lines])
+        # OCR readability is not verification. The calculation/reference check
+        # determines the final status in the explicit verification workflow.
+        status="Requires manual review"
     except Exception as exc:
         text=f"OCR unavailable or document unreadable: {type(exc).__name__}. Manual review required."; fields={}; status="Requires manual review"
-    doc=Document(user_id=user.id,filename=Path(file.filename or "document").name,path=str(path),category=category,extracted_text=text,extracted_fields=fields,confidence=confidence,verification_status=status)
+    doc=Document(user_id=user.id,filename=Path(file.filename or "document").name,path=str(path),category=category,extracted_text=text,extracted_fields=fields,field_confidences=field_confidences,confidence=confidence,verification_status=status)
     db.add(doc);db.commit();db.refresh(doc)
-    return {"id":doc.id,"filename":doc.filename,"category":category,"extracted_text":text,"extracted_fields":fields,"ocr_confidence":confidence,"verification_confidence":0,"status":status,"explanation":"OCR confidence measures text readability. Verification is an advisory check and is not legally conclusive.","simulated_data_warning":"Synthetic records cannot prove fraud."}
+    return {"id":doc.id,"filename":doc.filename,"category":category,"extracted_text":text,"extracted_fields":fields,"field_confidences":field_confidences,"ocr_confidence":confidence,"verification_confidence":None,"status":status,"explanation":"OCR confidence measures text readability. Verification requires arithmetic and/or reference checks; extraction alone is not verification.","simulated_data_warning":"Synthetic records cannot prove fraud."}
 
 @app.get("/api/documents")
 def documents(user=Depends(current_user),db:Session=Depends(get_db)):
@@ -212,7 +214,7 @@ def document_report(doc_id:int,user=Depends(current_user),db:Session=Depends(get
     d=db.get(Document,doc_id)
     if not d or (user.role!="officer" and d.user_id!=user.id):raise HTTPException(404,"Document not found")
     latest=db.query(VerificationResult).filter_by(document_id=d.id).order_by(VerificationResult.created_at.desc()).first()
-    lines=[f"Document: {d.filename}",f"Category: {d.category}",f"Verification status: {d.verification_status}",f"OCR confidence: {d.confidence:.1%}","Verification confidence: not computed",f"Extracted fields: {d.extracted_fields}",f"Expected/reference values: {latest.expected_values if latest else 'Not calculated'}",f"Differences: {latest.differences if latest else 'Not calculated'}","This advisory report is not legally conclusive. Synthetic references do not prove fraud.","Extracted text:"]+d.extracted_text.splitlines()
+    lines=[f"Document: {d.filename}",f"Category: {d.category}",f"Verification status: {d.verification_status}",f"OCR confidence: {d.confidence:.1%}","Verification confidence: not computed",f"Field OCR confidences: {d.field_confidences or {}}",f"Extracted fields: {d.extracted_fields}",f"Expected/reference values: {latest.expected_values if latest else 'Not calculated'}",f"Differences: {latest.differences if latest else 'Not calculated'}","This advisory report is not legally conclusive. Synthetic references do not prove fraud.","Original extracted text:"]+d.extracted_text.splitlines()
     return pdf_document("CivicTax bill verification report",lines,f"civictax-verification-{d.id}.pdf")
 
 @app.post("/api/documents/{doc_id}/verify")
@@ -221,23 +223,46 @@ def verify(doc_id:int,data:VerificationInput=Body(default=VerificationInput()),u
     if not d or (user.role!="officer" and d.user_id!=user.id):raise HTTPException(404,"Document not found")
     category=data.category or d.category
     fields={**(d.extracted_fields or {}),**data.inputs}
-    reference_amount=None
+    reference_amount=None;matched_record=None;matched_by=None
     if data.reference_record_id:
         reference=db.get(Record,data.reference_record_id)
         if not reference or (user.role!="officer" and reference.user_id!=user.id):raise HTTPException(404,"Reference assessment not found")
         if reference.category!=category:raise HTTPException(400,"Reference assessment category does not match the document")
-        reference_amount=reference.amount
+        matched_record=reference;reference_amount=reference.amount;matched_by="selected assessment"
+    elif category=="property":
+        # Match persisted assessment details against receipt identifiers. Keep
+        # this portable by comparing normalized JSON values in Python rather
+        # than relying on a database-specific JSON query operator.
+        keys=("application_number","receipt_number","property_id","old_pid")
+        wanted={k:"".join(ch for ch in str(fields.get(k,"" )).upper() if ch.isalnum()) for k in keys if fields.get(k) not in (None,"")}
+        records=db.query(Record).filter(Record.category=="property").all()
+        for candidate in records:
+            if user.role!="officer" and candidate.user_id!=user.id:continue
+            details=candidate.details or {}; haystack={}
+            for key,value in details.items():
+                norm="".join(ch for ch in str(value).upper() if ch.isalnum())
+                haystack[key.lower()]=norm
+            haystack["reference"]="".join(ch for ch in str(candidate.reference).upper() if ch.isalnum())
+            aliases={"application_number":("application_number","application_no"),"receipt_number":("receipt_number","receipt_no"),"property_id":("property_id","old_pid","pid"),"old_pid":("old_pid","property_id","pid")}
+            matched_key=next((key for key,needle in wanted.items() if any(haystack.get(alias)==needle for alias in aliases[key]) or haystack.get("reference")==needle),None)
+            if matched_key:
+                matched_record=candidate;reference_amount=candidate.amount;matched_by=matched_key;break
     result=verify_calculation(category,fields,reference_amount)
+    if matched_record and result.get("expected_values") is not None:
+        result["expected_values"]["matched_record"]={"id":matched_record.id,"reference":matched_record.reference,"matched_by":matched_by or "selected assessment"}
     d.category=category;d.extracted_fields=fields;d.verification_status=result["status"]
     db.add(VerificationResult(document_id=d.id,user_id=user.id,category=category,status=result["status"],extracted_fields=fields,expected_values=result.get("expected_values") or {},differences=result.get("differences") or {},explanation=result["explanation"]))
     db.commit()
-    return {"id":d.id,"status":d.verification_status,"category":category,"fields":fields,"expected_values":result.get("expected_values"),"differences":result.get("differences"),"missing_fields":result.get("missing_fields"),"calculation":result.get("calculation"),"ocr_confidence":d.confidence,"verification_confidence":None,"explanation":result["explanation"]}
+    return {"id":d.id,"status":d.verification_status,"category":category,"fields":fields,"field_confidences":d.field_confidences or {},"expected_values":result.get("expected_values"),"differences":result.get("differences"),"missing_fields":result.get("missing_fields"),"calculation":result.get("calculation"),"ocr_confidence":d.confidence,"verification_confidence":None,"explanation":result["explanation"]}
 
 @app.patch("/api/documents/{doc_id}/correct")
 def correct_extraction(doc_id:int,data:Correction,user=Depends(current_user),db:Session=Depends(get_db)):
     d=db.get(Document,doc_id)
     if not d or (user.role!="officer" and d.user_id!=user.id):raise HTTPException(404,"Document not found")
     d.extracted_fields=data.fields
+    # Once a value is edited, its original OCR confidence no longer describes
+    # the displayed value. Null means the value is user corrected.
+    d.field_confidences={**(d.field_confidences or {}),**{key:None for key in data.fields}}
     if data.category:
         if data.category not in ("property","income","professional","vehicle"):raise HTTPException(400,"Invalid tax category")
         d.category=data.category

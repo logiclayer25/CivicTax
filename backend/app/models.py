@@ -44,6 +44,7 @@ class Document(Base):
     category: Mapped[str] = mapped_column(String(32), default="unknown")
     extracted_text: Mapped[str] = mapped_column(Text, default="")
     extracted_fields: Mapped[dict] = mapped_column(JSON, default=dict)
+    field_confidences: Mapped[dict] = mapped_column(JSON, default=dict)
     confidence: Mapped[float] = mapped_column(Float, default=0)
     verification_status: Mapped[str] = mapped_column(String(32), default="Requires manual review")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
