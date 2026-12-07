@@ -115,3 +115,14 @@ def test_bbmp_receipt_correction_matches_property_id_and_keeps_manual_review():
         assert receipt_match['expected_values']['matched_record']['matched_by']=='receipt_number'
         pid_match=client.post(f"/api/documents/{upload.json()['id']}/verify",headers=h,json={'category':'property','inputs':{**fields,'application_number':None,'receipt_number':None}}).json()
         assert pid_match['expected_values']['matched_record']['matched_by']=='old_pid'
+
+def test_unreadable_upload_is_reported_as_manual_review_not_missing_tax_fields():
+    with TestClient(app) as client:
+        auth=client.post('/api/auth/register',json={'email':'unreadable@example.com','name':'Unreadable Test','password':'password123'}).json()
+        h={'Authorization':f"Bearer {auth['access_token']}"}
+        uploaded=client.post('/api/documents',headers=h,files={'file':('bad.png',b'not an image','image/png')})
+        assert uploaded.status_code==200
+        checked=client.post(f"/api/documents/{uploaded.json()['id']}/verify",headers=h).json()
+        assert checked['status']=='Requires manual review'
+        assert checked['missing_fields']==['readable OCR text']
+        assert 'clearer photo' in checked['explanation']

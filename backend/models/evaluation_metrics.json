@@ -1,0 +1,169 @@
+{
+  "payment_risk": {
+    "algorithm": "Random Forest classifier",
+    "target": "late_payment in the current synthetic assessment",
+    "features": [
+      "average_payment_delay_days",
+      "previous_late_payment_frequency",
+      "previous_outstanding_dues_inr",
+      "payment_consistency",
+      "tax_category"
+    ],
+    "data_source": "SYNTHETIC payment_behavior_history.csv",
+    "split": "GroupShuffleSplit by taxpayer_id (75%/25% taxpayers); features contain prior years only",
+    "training_rows": 1260,
+    "test_rows": 420,
+    "training_taxpayers": 180,
+    "test_taxpayers": 60,
+    "taxpayer_overlap": false,
+    "positive_rate_test": 0.2381,
+    "precision_late": 0.7159,
+    "recall_late": 0.63,
+    "f1_late": 0.6702,
+    "confusion_matrix_labels": [
+      "on_time",
+      "late"
+    ],
+    "confusion_matrix": [
+      [
+        295,
+        25
+      ],
+      [
+        37,
+        63
+      ]
+    ],
+    "feature_importance": [
+      {
+        "feature": "remainder__previous_late_payment_frequency",
+        "importance": 0.30481
+      },
+      {
+        "feature": "remainder__payment_consistency",
+        "importance": 0.27235
+      },
+      {
+        "feature": "remainder__average_payment_delay_days",
+        "importance": 0.23091
+      },
+      {
+        "feature": "remainder__previous_outstanding_dues_inr",
+        "importance": 0.17663
+      },
+      {
+        "feature": "tax_category__tax_category_professional",
+        "importance": 0.00421
+      },
+      {
+        "feature": "tax_category__tax_category_property",
+        "importance": 0.00402
+      },
+      {
+        "feature": "tax_category__tax_category_vehicle",
+        "importance": 0.0038
+      },
+      {
+        "feature": "tax_category__tax_category_income",
+        "importance": 0.00327
+      }
+    ]
+  },
+  "segmentation": [
+    {
+      "cluster_id": 0,
+      "label": "Consistent payer",
+      "taxpayer_count": 175,
+      "average_payment_delay_days": 2.26,
+      "previous_late_payment_frequency": 0.038,
+      "average_outstanding_dues_inr": 1236.39,
+      "payment_consistency": 0.962,
+      "explanation": "Cluster profile: 2.3 average prior delay days, 4% prior late frequency, and 96% payment consistency. This is a synthetic behavior grouping, not an individual judgment."
+    },
+    {
+      "cluster_id": 3,
+      "label": "Mostly timely",
+      "taxpayer_count": 30,
+      "average_payment_delay_days": 28.41,
+      "previous_late_payment_frequency": 0.532,
+      "average_outstanding_dues_inr": 6551.35,
+      "payment_consistency": 0.468,
+      "explanation": "Cluster profile: 28.4 average prior delay days, 53% prior late frequency, and 47% payment consistency. This is a synthetic behavior grouping, not an individual judgment."
+    },
+    {
+      "cluster_id": 1,
+      "label": "Variable payment pattern",
+      "taxpayer_count": 26,
+      "average_payment_delay_days": 56.9,
+      "previous_late_payment_frequency": 0.977,
+      "average_outstanding_dues_inr": 11754.93,
+      "payment_consistency": 0.023,
+      "explanation": "Cluster profile: 56.9 average prior delay days, 98% prior late frequency, and 2% payment consistency. This is a synthetic behavior grouping, not an individual judgment."
+    },
+    {
+      "cluster_id": 2,
+      "label": "Frequent late-payment pattern",
+      "taxpayer_count": 9,
+      "average_payment_delay_days": 59.67,
+      "previous_late_payment_frequency": 0.742,
+      "average_outstanding_dues_inr": 86078.53,
+      "payment_consistency": 0.258,
+      "explanation": "Cluster profile: 59.7 average prior delay days, 74% prior late frequency, and 26% payment consistency. This is a synthetic behavior grouping, not an individual judgment."
+    }
+  ],
+  "revenue_forecast": {
+    "method": "expanding-window one-year-ahead backtest",
+    "initial_training_years": 3,
+    "test_folds": 4,
+    "models": {
+      "naive_last_year": {
+        "mae_crore": 248.45,
+        "rmse_crore": 322.104,
+        "mape_percent": 9.135
+      },
+      "rolling_3_year_mean": {
+        "mae_crore": 435.279,
+        "rmse_crore": 471.458,
+        "mape_percent": 16.581
+      },
+      "linear_trend": {
+        "mae_crore": 175.024,
+        "rmse_crore": 228.784,
+        "mape_percent": 6.472
+      }
+    },
+    "selected_by": "lowest MAE, then RMSE",
+    "selected_model": "linear_trend",
+    "fold_predictions": [
+      {
+        "financial_year": "2019-20",
+        "actual_crore": 2067.41,
+        "naive_last_year_crore": 2045.45,
+        "rolling_3_year_mean_crore": 1877.65,
+        "linear_trend_crore": 2092.3
+      },
+      {
+        "financial_year": "2020-21",
+        "actual_crore": 2482.35,
+        "naive_last_year_crore": 2067.41,
+        "rolling_3_year_mean_crore": 1956.52,
+        "linear_trend_crore": 2174.73
+      },
+      {
+        "financial_year": "2021-22",
+        "actual_crore": 2551.9,
+        "naive_last_year_crore": 2482.35,
+        "rolling_3_year_mean_crore": 2198.4,
+        "linear_trend_crore": 2520.68
+      },
+      {
+        "financial_year": "2022-23",
+        "actual_crore": 3039.25,
+        "naive_last_year_crore": 2551.9,
+        "rolling_3_year_mean_crore": 2367.22,
+        "linear_trend_crore": 2702.88
+      }
+    ],
+    "limitation": "Seven annual observations support a small comparison experiment, not a statistically reliable or official forecast."
+  }
+}

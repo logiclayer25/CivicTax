@@ -1,43 +1,59 @@
 # CivicTax project status
 
-Updated 2026-12-06. This workspace contained no CivicTax starter repository; implementation was created in an isolated `~/CivicTax` directory.
+Updated 2026-12-06. Audit was performed against the existing repository and its React/Vite + FastAPI/SQLAlchemy architecture was preserved.
 
 ## Requirements checklist
 
-- [x] React/TypeScript/Vite UI, responsive sidebar, all 14 requested navigation destinations
-- [x] FastAPI REST API, Pydantic request models, Swagger docs, SQLAlchemy persistence, startup schema creation and initial Alembic revision
-- [x] Registration/login, bcrypt hashes, expiring JWT, role guard, taxpayer data isolation
-- [x] Optional seeded taxpayer/officer demo accounts for Compose; credentials documented in README
-- [x] Four server-side calculators, old/new simulated income regimes, and provenance/status metadata explicitly marked SIMULATED
-- [x] 4 independent synthetic CSV files, 30 records each, generation and validation scripts, data dictionary, startup seed to database
-- [x] Upload endpoint for PDF/JPG/JPEG/PNG, size/type checks, PaddleOCR/OpenCV/PyMuPDF extraction, manual tax-field correction, calculation/reference comparison, discrepancy explanation, verification results persisted
-- [x] Database-backed payment simulation and downloadable PDF receipt
-- [x] Database-backed aggregate analytics; forecast caveated as illustrative
-- [x] Officer summary and verification status update with audit log
-- [x] CSV dataset and record downloads; Docker Compose and environment template
-- [ ] Run against PostgreSQL and verify a true Postgres migration/persistence cycle
-- [x] Process synthetic sample image and PDF with PaddleOCR + PyMuPDF; assert recognized text, confidence and amount extraction
-- [ ] Complete visual browser walkthrough including registration, calculation, upload, verification, payment, receipt (browser host unavailable; API end-to-end tests cover it)
-- [x] Persist the 120 CSV rows in a synthetic dataset table at startup; anomalies retained
-- [ ] Full municipal/income/business reference matching and verified official rule sources
+- [x] Existing frontend routes, backend APIs, OCR parser, tax calculators, database models/migrations, datasets, and tests inspected before edits.
+- [x] Baseline before changes: 20 backend tests passed; frontend TypeScript/Vite production build passed.
+- [x] Four original synthetic category CSVs remain intact at 30 records each.
+- [x] Added a separate reproducible, explicitly SYNTHETIC multi-year payment panel (1,920 rows, 240 pseudonymous taxpayers, eight financial years).
+- [x] Random Forest late-payment classifier trained and saved; group-separated taxpayer holdout; precision, recall, F1, confusion matrix and feature importance recorded.
+- [x] K-Means taxpayer segmentation trained and exposed with cluster profiles and plotted synthetic cohort points.
+- [x] Isolation Forest model trained and exposed alongside missing/inconsistent record checks; indicators are advisory and do not assert fraud.
+- [x] Replaced fixed +5% forecast with a backtested comparison of naive-last, rolling-three-year mean and linear-trend models on sourced BBMP aggregate history.
+- [x] Added authenticated ML summary, segmentation, payment-risk and record-anomaly endpoints and connected the Predictive Analytics page to them.
+- [x] PostgreSQL isolated test cluster started; all Alembic migrations upgraded successfully; end-to-end PostgreSQL smoke test passed for registration, role isolation, assessment, OCR document/verification persistence, payment/receipt, officer review and audit logs.
+- [x] Current backend suite passed: 28 tests. Frontend production build passed.
+- [x] Uploaded the actual BBMP receipt image available in the workspace through the API; extracted its identifiers, ward, owner, address, year, tax amounts and per-field confidences; confirmed the ₹0.29 arithmetic variance returns manual review.
+- [x] README and this status file updated with provenance, model approach, observed evaluation, local run instructions and limitations.
 
-## Features and known limitations
+## Implemented ML experiment results
 
-All tax formulas, payment incentives, and example rules are explicitly simulated; no official rule is represented. This is not a legally conclusive verification system. OCR is a best-effort dependency and requires a first-run model download; unreadable documents receive manual review. The rule schema is metadata plus JSON, while property/income/vehicle inputs are captured in flexible record JSON rather than separate category-specific normalized tables. City geography is an illustrative locality list, not official boundary geometry. Analytics use saved user records and a deliberately simple labeled estimate, not a time-series forecasting model. Table search, sort, and pagination and official due-date/arrears calculations remain incomplete.
+Payment behavior: 75/25 grouped taxpayer split (180 train taxpayers, 60 held-out taxpayers; no overlap), 1,260 training and 420 test rows. Current deterministic run: precision 0.7159, recall 0.6300, F1 0.6702; confusion matrix `[[295, 25], [37, 63]]` for on-time/late labels. Scores describe generated data only and are not claims about real taxpayers.
 
-Compose seeds demo passwords shown in README and supports environment overrides. Local officer self-registration is enabled for demonstration; production needs administrative provisioning. No official rate schedule, due-date/arrears engine, government account lookup, or official ward boundary dataset is integrated. Docker was not present at initial environment inspection.
+Revenue: seven yearly BBMP tax-and-cess aggregate observations, four expanding-window test folds, comparing naive-last MAE 248.450/RMSE 322.104/MAPE 9.135%, rolling-three-year mean MAE 435.279/RMSE 471.458/MAPE 16.581%, and linear trend MAE 175.024/RMSE 228.784/MAPE 6.472% (INR crore except MAPE). Linear trend is selected by lowest MAE; limited history means this is an experiment, not an operational forecast.
 
-## Tests and verification
+## Data sources and limits
 
-- Dataset generator and validation script ran successfully; all four CSVs have exactly 30 labeled records.
-- Backend tests: 20 passed across the complete suite, including tax formulas/regime behavior, auth and role permissions, calculator endpoints, persistence/aggregates, CSV downloads, OCR for synthetic PDF/image bills, BBMP label/table parsing, per-field confidence, arithmetic discrepancy handling, reference matching, correction workflow, officer review, simulated payments, and PDF reports/receipts).
-- Alembic SQLite upgrade/current succeeded at `003_document_field_confidences` (per-field OCR confidence persistence). PostgreSQL could not be run because Docker is absent and no local PostgreSQL server is listening.
-- Frontend production build passed after upgrading React Router; `npm audit` reports 0 vulnerabilities. Vite reports a 683 kB minified JavaScript chunk warning.
-- Fixed the browser registration connection error by proxying same-origin `/api` requests through Vite; `/api/health` returned HTTP 200 through both `127.0.0.1:5173` and `localhost:5173`.
-- Live smoke run passed: registration/login, four calculations, image OCR (0.991 confidence; INR 12,500 extracted), discrepancy result, simulated payment, assessment/verification/receipt PDFs, and CSV download. API health and frontend both returned HTTP 200. The computer-use browser host was unavailable, so a visual browser walkthrough was not completed; API integration tests cover the workflow.
+- Public BBMP aggregate series is Table 2.5, Karnataka State Finance Commission report: https://sfc.karnataka.gov.in/uploads/media_to_upload1712313467.pdf#page=21. The series is called tax and cess revenue; figures from other publications with different labels/periods are not mixed into it.
+- National direct-tax statistics are documented from CBDT's time series publication: https://www.incometax.gov.in/documents/20117/14614782/Final-time-series-data.pdf/828c1129-0145-5030-e98d-630d4c5ccb6c. They are context only, not local revenue forecast inputs.
+- Payment behavior and the amount reference distribution used for anomaly screening are synthetic. The four original 30-record CSV datasets remain separate and synthetic.
+- No individual public payment histories, official tax account lookup, real payment gateway, official current rate API, or verified Bengaluru ward boundary dataset is integrated.
+- Forecasting uses only seven annual observations; risk model targets generated outcomes. Neither should drive real-world revenue or taxpayer decisions.
 
-- BBMP receipt parser regression uses the supplied field values as OCR text, including the ₹0.29 net-payment arithmetic difference. The original BBMP receipt image/PDF was not attached, so OCR against that exact source document was not re-run.
+## Known limitations
 
-## Commands
+- Tax formulas and payment adjustments remain configurable demonstration rules, not official legal calculations.
+- PaddleOCR may require an initial model download; unreadable files remain in manual review. OCR results are advisory, not legally conclusive.
+- Payment gateway flows are simulations. No real funds transfer.
+- Synthetic cohort risk examples do not map to app users' personal histories. No real user risk score is inferred from the small local tax-record database.
+- Wards/locality view remains illustrative; geographic boundaries and official ward-level statistics are unavailable.
+- Existing SQLAlchemy JSON record payloads remain flexible; the audit did not replace the existing schema with a new domain model.
+- Frontend build emits a Vite warning that the main minified JavaScript chunk exceeds 500 kB; build succeeds.
+- Docker is not installed in this environment. PostgreSQL was instead verified using a temporary local cluster.
 
-See README.md for Docker and manual run commands. API: `http://localhost:8000`; UI: `http://localhost:5173`; Swagger: `http://localhost:8000/docs`.
+## Verification log
+
+- Baseline: `backend/.venv311/bin/pytest -q` — 20 passed; `frontend/npm run build` — passed.
+- Updated backend: `backend/.venv311/bin/pytest -q` — 28 passed (10 dependency/runtime deprecation or warning messages; no failures).
+- Frontend: `frontend/npm run build` — passed; Vite reports 715.33 kB minified JS chunk warning.
+- ML train/evaluation: `cd backend && .venv311/bin/python train_models.py` — generated 1,920 synthetic rows, saved all requested model artifacts and metrics, and printed actual holdout/backtest scores above.
+- PostgreSQL: `DATABASE_URL=postgresql+psycopg://civictax@127.0.0.1:55432/civictax .venv311/bin/alembic upgrade head` — passed against a temporary local PostgreSQL cluster at `003_document_field_confidences` (head). `postgres_smoke_test.py` — passed persistence, role isolation, document, verification, simulated receipt and officer audit checks; verified one persisted tax record, uploaded document, payment, and audit log in the test DB. The temporary database server was shut down after verification.
+- Running local app endpoints: `/api/health` returned `{"status":"ok","database":"connected","rule_mode":"simulated"}` and the Vite frontend returned HTTP 200.
+- Four original dataset sizes were checked by the backend test suite (30 records per dataset); synthetic PDF/image OCR and BBMP receipt arithmetic/reference workflow remain covered by existing tests.
+- OCR regression: actual uploaded receipt processed at 82.9% mean text confidence. Extracted FY 2024-2025, application 1600372077, receipt 24251312530, ward 82 - Garudacharpalya, owner, address, old PID 97, payment date, all tax components and payment totals. Verification correctly reports Requires manual review because computed components differ from displayed net paid by INR 0.29. A synthetic spatial/table parser fixture and crop-batch regression are included in the test suite.
+
+## Run commands
+
+See README.md for Docker and developer setup. Backend API: `http://localhost:8000`, frontend: `http://localhost:5173`, Swagger: `http://localhost:8000/docs`. Train synthetic ML artifacts using `cd backend && .venv/bin/python train_models.py`.

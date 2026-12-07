@@ -121,12 +121,113 @@ def parse_bbmp_property_receipt(text: str) -> tuple[dict,dict[str,int|None]]:
     sources["tax_category"]=next((i for i,line in enumerate(lines) if re.search(r"\bBBMP\b|property\s+tax",line,re.I)),None)
     return fields,sources
 
-def extract_fields_detailed(text: str, line_confidences: list[float]|None=None) -> tuple[str,dict,dict]:
+def parse_bbmp_property_receipt_regions(regions: list[dict]) -> tuple[dict,dict[str,float|None]]:
+    """Extract BBMP receipt fields from OCR text regions and their coordinates.
+
+    BBMP receipts are multi-column forms. Labels and cell values often appear
+    as separate OCR boxes (and may be on adjacent baselines), so associate
+    nearby boxes spatially, then use the tax table's column headers to find the
+    amount row. This complements the text-only parser used by plain OCR input.
+    """
+    if not regions:return {},{}
+    prepared=[]
+    for item in regions:
+        text=str(item.get("text","")).strip()
+        box=item.get("box") or []
+        if not text or len(box)<4:continue
+        xs=[float(p[0]) for p in box];ys=[float(p[1]) for p in box]
+        prepared.append({"text":text,"confidence":item.get("confidence"),"left":min(xs),"right":max(xs),"top":min(ys),"bottom":max(ys),"x":(min(xs)+max(xs))/2,"y":(min(ys)+max(ys))/2})
+    fields={};confidence={}
+    def put(key,region,value=None):
+        if region is None:return
+        value=region["text"] if value is None else value
+        if value not in (None,""):
+            fields[key]=value;confidence[key]=region.get("confidence")
+    def anchors(pattern):return [r for r in prepared if re.search(pattern,r["text"],re.I)]
+    def right_value(anchor,pattern,*,max_dy=60,max_dx=700):
+        candidates=[r for r in prepared if r is not anchor and r["left"]>=anchor["right"]-8 and abs(r["y"]-anchor["y"])<=max_dy and r["left"]-anchor["right"]<=max_dx and re.search(pattern,r["text"],re.I)]
+        return min(candidates,key=lambda r:(abs(r["y"]-anchor["y"]),r["left"]-anchor["right"])) if candidates else None
+    def capture_near(key,label_pattern,value_pattern,transform=None):
+        for anchor in anchors(label_pattern):
+            value=right_value(anchor,value_pattern)
+            if value:
+                put(key,value,transform(value["text"]) if transform else None);return
+    application_anchors=[r for r in anchors(r"application\s*(?:no\.?|number|#)") if not re.search(r"sas\s+base",r["text"],re.I)]
+    for anchor in application_anchors:
+        value=right_value(anchor,r"\b\d{7,14}\b")
+        if value:
+            put("application_number",value,re.search(r"\d{7,14}",value["text"]).group(0));break
+    capture_near("receipt_number",r"receipt\s*(?:no\.?|number|#)",r"\b\d{8,16}\b",lambda x:re.search(r"\d{8,16}",x).group(0))
+    capture_near("payment_date",r"(?:date\s*:|payment\s+date)",r"\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b",lambda x:re.search(r"\d{1,2}[-/]\d{1,2}[-/]\d{2,4}",x).group(0))
+    capture_near("ward",r"ward\s+no\s*&\s*name|ward\s*(?:no\.?|number)",r"\d{1,4}\s*[-–:]\s*[A-Za-z][\w -]*",lambda x:re.sub(r"\s*[-–:]\s*"," - ",x.strip()))
+    owner_anchor=next(iter(anchors(r"owner(?:'s)?\s*(?:name)?")),None)
+    if owner_anchor:
+        owner_candidates=[r for r in prepared if r is not owner_anchor and r["left"]>=owner_anchor["right"]-8 and r["left"]-owner_anchor["right"]<=700 and abs(r["y"]-owner_anchor["y"])<=70 and len(re.findall(r"[A-Za-z]{2,}",r["text"]))>=2 and not re.search(r"property|payment|ward|address|pid|name\s*:",r["text"],re.I)]
+        owner=min(owner_candidates,key=lambda r:(abs(r["y"]-owner_anchor["y"]),r["left"]-owner_anchor["right"])) if owner_candidates else None
+        if owner:
+            owner_text=owner["text"].strip()
+            # OCR may collapse a common name and a one-letter initial (such as DEVIB).
+            # Separate only known complete name tokens followed by a final initial.
+            common_name_tokens=("DEVI","KUMAR","LAL","BAI","RAO","REDDY","GOWDA","NAIR","SINGH","DAS","PATEL","SHETTY","MURTHY")
+            tokens=owner_text.split()
+            if tokens:
+                last=tokens[-1].upper()
+                split=next((name for name in common_name_tokens if last==name+last[-1] and len(last)==len(name)+1),None)
+                if split:tokens[-1]=split+" "+last[-1];owner_text=" ".join(tokens)
+            put("owner",owner,owner_text)
+    address_anchor=next(iter(anchors(r"property\s+address")),None)
+    if address_anchor:
+        pid_anchor=next((r for r in prepared if re.search(r"old\s+pid",r["text"],re.I) and r["x"]>address_anchor["x"]),None)
+        right_limit=pid_anchor["left"] if pid_anchor else float("inf")
+        address_parts=[r for r in prepared if r["left"]>=address_anchor["right"]-8 and r["left"]<right_limit and abs(r["y"]-address_anchor["y"])<=55 and not re.search(r"property\s+address|old\s+pid|khatha|survey\s+no",r["text"],re.I)]
+        address_parts=sorted(address_parts,key=lambda r:(r["y"],r["left"]))
+        if address_parts:put("property_address",address_parts[0]," ".join(r["text"] for r in address_parts))
+    pid_anchor=next(iter(anchors(r"old\s+pid")),None)
+    if pid_anchor:
+        pid=right_value(pid_anchor,r"\b\d{1,8}\b",max_dy=70,max_dx=500)
+        if pid:put("old_pid",pid,re.search(r"\d{1,8}",pid["text"]).group(0))
+    fiscal=[r for r in prepared if re.search(r"20\d{2}\s*[-–/]\s*(?:20)?\d{2}",r["text"])]
+    if fiscal:
+        item=min(fiscal,key=lambda r:r["top"]);match=re.search(r"20\d{2}\s*[-–/]\s*(?:20)?\d{2}",item["text"])
+        normalized=_normalize_fy(match.group(0))
+        if normalized:put("financial_year",item,normalized)
+    # Use the tax table headings and nearest numeric cells below each heading.
+    amount_headers={
+        "property_tax":r"^property\s+tax$","cesses":r"^cesses?$","total_tax":r"^total\s+tax$",
+        "rebate":r"rebate\s+availed","penalty":r"^penalty$","interest":r"^interest$",
+        "swm_cess":r"swm\s*cess","net_tax_paid":r"net\s+tax\s+to\s+be|^paid$","balance_tax_paid":r"balance\s+tax",
+    }
+    numeric=re.compile(r"^\s*(?:₹|rs\.?|inr\s*)?([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$",re.I)
+    for key,pattern in amount_headers.items():
+        for anchor in anchors(pattern):
+            candidates=[]
+            for item in prepared:
+                m=numeric.match(item["text"])
+                dy=item["y"]-anchor["y"]
+                if m and 8<=dy<=150 and abs(item["x"]-anchor["x"])<=110:
+                    try:candidates.append((dy+abs(item["x"]-anchor["x"])*.15,item,parse_amount(m.group(1))))
+                    except ValueError:pass
+            if candidates:
+                _,item,value=min(candidates,key=lambda candidate:candidate[0]);put(key,item,value);break
+    if "balance_tax_paid" in fields:fields["amount"]=fields["balance_tax_paid"];confidence["amount"]=confidence.get("balance_tax_paid")
+    elif "net_tax_paid" in fields:fields["amount"]=fields["net_tax_paid"];confidence["amount"]=confidence.get("net_tax_paid")
+    elif "total_tax" in fields:fields["amount"]=fields["total_tax"];confidence["amount"]=confidence.get("total_tax")
+    fields["tax_category"]="property"
+    category_region=next((r for r in prepared if re.search(r"bbmp|property\s+tax\s+receipt",r["text"],re.I)),None)
+    confidence["tax_category"]=category_region.get("confidence") if category_region else None
+    return fields,confidence
+
+def extract_fields_detailed(text: str, line_confidences: list[float]|None=None, line_regions:list[dict]|None=None) -> tuple[str,dict,dict]:
     lower=text.lower()
     category=next((name for name,pattern in CATEGORIES.items() if re.search(pattern,lower)),"unknown")
-    fields={};sources={}
+    fields={};sources={};confidences={}
     if category=="property" and re.search(r"\bBBMP\b|application\s*(?:no|number)|receipt\s*(?:no|number)|old\s+pid",text,re.I):
         fields,sources=parse_bbmp_property_receipt(text)
+        if line_regions:
+            spatial_fields,spatial_confidences=parse_bbmp_property_receipt_regions(line_regions)
+            fields.update(spatial_fields)
+            confidences=spatial_confidences
+        else:confidences={}
     else:
         lines=_lines(text)
         # General receipt amount: only accept a semantic amount label. A bare
@@ -155,9 +256,10 @@ def extract_fields_detailed(text: str, line_confidences: list[float]|None=None) 
         if fuel:fields["fuel_type"]=fuel.group(1)
         if category!="unknown":fields["tax_category"]=category
         if category!="unknown":sources["tax_category"]=next((i for i,line in enumerate(lines) if re.search(CATEGORIES[category],line,re.I)),None)
-    confidences={}
-    for key,index in sources.items():
-        confidences[key]=(round(float(line_confidences[index]),4) if line_confidences and index is not None and index<len(line_confidences) else None)
+    if not (category=="property" and line_regions):
+        confidences={}
+        for key,index in sources.items():
+            confidences[key]=(round(float(line_confidences[index]),4) if line_confidences and index is not None and index<len(line_confidences) else None)
     return category,fields,confidences
 
 def extract_fields(text: str) -> tuple[str,dict]:

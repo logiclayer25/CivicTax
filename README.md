@@ -54,7 +54,22 @@ All tax calculator formulas are demonstration formulas and the UI/API identify t
 
 ## OCR, verification, analytics, reports
 
-Accepted uploads: PDF/JPG/JPEG/PNG, max 10 MB. PaddleOCR and OpenCV process images; PyMuPDF renders PDF pages. The parser includes a reusable label and nearby-value BBMP property receipt reader for financial year, application and receipt numbers, ward, owner, address, PID, payment date, tax/cess/rebate/penalty/interest/SWM amounts, and paid totals. It avoids selecting arbitrary page numbers as the bill amount, preserves original OCR text, and returns per-field OCR confidence separately from verification status. Users can correct extracted values; edited values no longer display their original OCR confidence. Verification checks receipt arithmetic, attempts reference matching by application number, receipt number, and property ID, and clearly reports when no reference is available. A receipt with unresolved arithmetic or no reference remains for manual review; OCR success alone never marks it verified. The arithmetic check is advisory and does not establish official liability or fraud. Officers can assign review statuses; actions are persisted in audit logs. Analytics are aggregates over saved records; unusual amounts are review indicators, and the forecast is an illustrative 5% uplift, not a validated model. Payment receipts, assessment summaries, and verification summaries are downloadable PDFs. Record exports are CSV.
+Accepted uploads: PDF/JPG/JPEG/PNG, max 10 MB. PaddleOCR's detector and recognizer process bounded image crops; PDF pages are rendered with PyMuPDF. The BBMP parser associates separate OCR label/value regions by page position and table columns, preserves extracted text, and reports field-level confidence separately from verification. Manual correction, arithmetic review and reference matching are available. OCR success alone never marks a bill verified; unreadable uploads remain in manual review. Officer review actions are persisted in audit logs. Payment receipts, assessment summaries and verification summaries are downloadable PDFs; record exports are CSV.
+
+## Machine learning and public data
+
+`backend/data/ml/payment_behavior_history.csv` is a separate, deterministic **SYNTHETIC** 1,920-row history (240 pseudonymous taxpayers × 8 financial years). Recreate the data and fit artifacts with:
+
+```sh
+cd backend
+.venv/bin/python train_models.py
+```
+
+The Random Forest predicts a synthetic late-payment label using only prior-history features. Evaluation uses `GroupShuffleSplit` by taxpayer, keeping all years for each taxpayer on one side of the split. The current reproducible run reports held-out precision 0.7159, recall 0.6300 and F1 0.6702 (420 rows from 60 held-out taxpayers; confusion matrix `[[295, 25], [37, 63]]`). These scores measure only the generated experiment and do not indicate performance on real taxpayers. K-Means creates four descriptive behavior segments from the generated history. Isolation Forest is applied to tax record amounts using a synthetic reference distribution, with missing/inconsistent-field checks; alerts are review indicators, never fraud findings. Artifacts and actual evaluation metrics are saved under `backend/models/`.
+
+Revenue forecasting compares last-year, rolling-three-year mean and linear trend using expanding-window one-year-ahead backtests. It uses only the seven BBMP tax-and-cess annual observations in Table 2.5 of the [Karnataka State Finance Commission report](https://sfc.karnataka.gov.in/uploads/media_to_upload1712313467.pdf#page=21). The best observed MAE was the linear trend at Rs 175.024 crore (RMSE Rs 228.784 crore; MAPE 6.472% over four folds). Seven annual observations are far too few to support a reliable operational forecast; the next-period output is explicitly a model estimate. National direct-tax data from CBDT is documented separately for context and is not used as a Bengaluru collection series. Full provenance and column notes are in `backend/data/ml/README.md`.
+
+The analytics UI calls authenticated `/api/analytics/ml/summary`, `/segments`, `/payment-risk/{taxpayer_id}` and `/anomalies` endpoints. PostgreSQL-backed analytics remain separate from synthetic model cohorts. Taxpayer risk examples are labeled synthetic; the anomalies endpoint returns only that role's database records (officers can see platform-wide records).
 
 ## API map
 
@@ -62,6 +77,6 @@ Accepted uploads: PDF/JPG/JPEG/PNG, max 10 MB. PaddleOCR and OpenCV process imag
 
 ## Tests
 
-From `backend`: `pytest -q`. Frontend production build: from `frontend`, `npm run build`. Tests use isolated SQLite; use PostgreSQL and Docker for an actual PostgreSQL integration run. See `PROJECT_STATUS.md` for what was actually verified in this workspace.
+From `backend`: `.venv/bin/pytest -q`. Frontend production build: from `frontend`, `npm run build`. To check migrations and persisted workflows against a configured PostgreSQL database, run `cd backend && DATABASE_URL=postgresql+psycopg://... .venv/bin/alembic upgrade head && DATABASE_URL=postgresql+psycopg://... .venv/bin/python postgres_smoke_test.py`. This smoke test creates uniquely named demo users and records in the selected test database. See `PROJECT_STATUS.md` for exact local verification results.
 
 With the API running, `cd backend && .venv/bin/python smoke_test.py` runs an HTTP end-to-end smoke flow using the included synthetic sample image. Use the Python environment where `requests` is installed (the full requirements install includes it through PaddleOCR).

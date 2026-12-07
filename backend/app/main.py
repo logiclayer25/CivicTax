@@ -23,6 +23,62 @@ app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "http
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "./uploads")); UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 OCR_ENGINE = None
 
+def recognize_image_regions(ocr, image):
+    """Run detector and recognize cropped text regions in bounded batches.
+
+    Large tabular BBMP receipts can produce many OCR crops. PaddleOCR's single
+    all-crops pass may fail on a malformed crop; chunking and recursively
+    isolating a bad region preserves text from the rest of the receipt.
+    """
+    import cv2
+    import numpy as np
+    from paddleocr.tools.infer.utility import get_rotate_crop_image
+    from paddleocr.tools.infer.predict_system import sorted_boxes
+
+    detection = ocr.ocr(image, det=True, rec=False, cls=False)
+    boxes = (detection or [[]])[0] or []
+    ordered = sorted_boxes(np.asarray(boxes, dtype=np.float32)) if boxes else []
+    crops = [];crop_boxes=[]
+    for box in ordered:
+        try:
+            crop = get_rotate_crop_image(image, np.asarray(box, dtype=np.float32))
+            if crop is not None and crop.size and min(crop.shape[:2]) >= 4:
+                crops.append(crop);crop_boxes.append(box)
+        except (cv2.error, ValueError):
+            continue
+
+    recognized = []
+    def recognize_batch(batch,batch_boxes):
+        if not batch:
+            return
+        try:
+            rows = ocr.ocr(batch, det=False, rec=True, cls=True) or []
+            # PaddleOCR wraps the crop batch in one page result, so flatten the
+            # page's many (text, confidence) pairs instead of retaining only
+            # the first recognized crop from each batch.
+            batch_results=[]
+            for group in rows:
+                if not group:
+                    continue
+                items = group if isinstance(group[0], (tuple, list)) else [group]
+                for item in items:
+                    if len(item) >= 2:
+                        batch_results.append((item[0], item[1]))
+            if len(batch_results)!=len(batch):
+                raise RuntimeError("OCR crop result count did not match detected text regions")
+            recognized.extend((str(text),float(confidence),np.asarray(box).tolist()) for (text,confidence),box in zip(batch_results,batch_boxes))
+        except Exception:
+            if len(batch) == 1:
+                return
+            else:
+                middle = len(batch) // 2
+                recognize_batch(batch[:middle],batch_boxes[:middle])
+                recognize_batch(batch[middle:],batch_boxes[middle:])
+
+    for start in range(0, len(crops), 12):
+        recognize_batch(crops[start:start + 12],crop_boxes[start:start + 12])
+    return [(text,confidence,box) for text,confidence,box in recognized if text]
+
 class Register(BaseModel):
     email: EmailStr
     name: str
@@ -176,21 +232,23 @@ async def upload(file:UploadFile=File(...),user=Depends(current_user),db:Session
                 images.append(cv2.imdecode(np.frombuffer(pix.tobytes("png"),np.uint8),cv2.IMREAD_COLOR))
         else:
             image=cv2.imdecode(np.frombuffer(content,np.uint8),cv2.IMREAD_COLOR); images=[image] if image is not None else []
-        if OCR_ENGINE is None: OCR_ENGINE=PaddleOCR(use_angle_cls=True,lang="en",show_log=False)
+        if OCR_ENGINE is None: OCR_ENGINE=PaddleOCR(use_angle_cls=True,lang="en",show_log=False,use_gpu=False)
         ocr=OCR_ENGINE
         lines=[]
         for image in images:
             if image is None:continue
-            gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY); result=ocr.ocr(gray,cls=True)
-            for row in (result or []):
-                for item in (row or []):
-                    if item and len(item)>1:lines.append((item[1][0],float(item[1][1])))
-        text="\n".join(t for t,_ in lines); confidence=round(sum(c for _,c in lines)/len(lines),3) if lines else 0
-        category,fields,field_confidences=extract_fields_detailed(text,[c for _,c in lines])
+            # Keep color input for Paddle's detector; recognition runs over
+            # bounded text crops to avoid failures on a single bad receipt cell.
+            lines.extend(recognize_image_regions(ocr,image))
+        text="\n".join(t for t,_,_ in lines); confidence=round(sum(c for _,c,_ in lines)/len(lines),3) if lines else 0
+        regions=[{"text":t,"confidence":c,"box":box} for t,c,box in lines]
+        category,fields,field_confidences=extract_fields_detailed(text,[c for _,c,_ in lines],regions)
         # OCR readability is not verification. The calculation/reference check
         # determines the final status in the explicit verification workflow.
         status="Requires manual review"
     except Exception as exc:
+        import logging
+        logging.getLogger("civictax.ocr").exception("Document OCR pipeline failed")
         text=f"OCR unavailable or document unreadable: {type(exc).__name__}. Manual review required."; fields={}; status="Requires manual review"
     doc=Document(user_id=user.id,filename=Path(file.filename or "document").name,path=str(path),category=category,extracted_text=text,extracted_fields=fields,field_confidences=field_confidences,confidence=confidence,verification_status=status)
     db.add(doc);db.commit();db.refresh(doc)
@@ -247,7 +305,11 @@ def verify(doc_id:int,data:VerificationInput=Body(default=VerificationInput()),u
             matched_key=next((key for key,needle in wanted.items() if any(haystack.get(alias)==needle for alias in aliases[key]) or haystack.get("reference")==needle),None)
             if matched_key:
                 matched_record=candidate;reference_amount=candidate.amount;matched_by=matched_key;break
-    result=verify_calculation(category,fields,reference_amount)
+    unreadable=(not d.extracted_text.strip() or d.extracted_text.startswith("OCR unavailable or document unreadable:"))
+    if unreadable and not data.inputs:
+        result={"status":"Requires manual review","expected_values":{"reference_available":False,"reference_status":"not checked because OCR returned no readable text"},"differences":None,"missing_fields":["readable OCR text"],"calculation":None,"explanation":"No readable text was extracted from this upload. Try a clearer photo or PDF, or enter the bill values manually before running verification."}
+    else:
+        result=verify_calculation(category,fields,reference_amount)
     if matched_record and result.get("expected_values") is not None:
         result["expected_values"]["matched_record"]={"id":matched_record.id,"reference":matched_record.reference,"matched_by":matched_by or "selected assessment"}
     d.category=category;d.extracted_fields=fields;d.verification_status=result["status"]
@@ -286,15 +348,30 @@ def analytics(user=Depends(current_user),db:Session=Depends(get_db)):
         x=by.setdefault(r.category,{"category":r.category,"assessments":0,"assessed":0.0,"outstanding":0.0})
         x["assessments"]+=1;x["assessed"]+=r.amount
         if not r.status.startswith("Paid"):x["outstanding"]+=r.amount
-    anomalies=[]
-    if len(records)>=8:
-        try:
-            from sklearn.ensemble import IsolationForest
-            matrix=[[max(0.0,float(r.amount))] for r in records]
-            labels=IsolationForest(contamination="auto",random_state=42).fit_predict(matrix)
-            anomalies=[{"record_id":records[i].id,"category":records[i].category,"indicator":"Unusual assessment amount; manual review only"} for i,label in enumerate(labels) if label==-1]
-        except Exception: anomalies=[]
-    return {"source":"database aggregates","synthetic_history":False,"categories":list(by.values()),"total_assessed":round(sum(r.amount for r in records),2),"total_outstanding":round(sum(r.amount for r in records if not r.status.startswith("Paid")),2),"anomaly_indicators":anomalies,"forecast":{"label":"Illustrative linear estimate","value":round(sum(r.amount for r in records)*1.05,2),"reliability":"Not statistically reliable; limited records"}}
+    from .ml import detect_record_anomalies, revenue_forecast
+    return {"source":"database aggregates","synthetic_history":False,"categories":list(by.values()),"total_assessed":round(sum(r.amount for r in records),2),"total_outstanding":round(sum(r.amount for r in records if not r.status.startswith("Paid")),2),"anomaly_indicators":detect_record_anomalies(records),"forecast":revenue_forecast()}
+
+@app.get("/api/analytics/ml/summary")
+def ml_summary(_=Depends(current_user)):
+    from .ml import model_summary
+    return model_summary()
+
+@app.get("/api/analytics/ml/segments")
+def ml_segments(_=Depends(current_user)):
+    from .ml import taxpayer_segments
+    return taxpayer_segments()
+
+@app.get("/api/analytics/ml/payment-risk/{taxpayer_id}")
+def ml_payment_risk(taxpayer_id:str,_=Depends(current_user)):
+    from .ml import predict_payment_risk
+    try:return predict_payment_risk(taxpayer_id)
+    except KeyError:raise HTTPException(404,"Synthetic taxpayer profile not found")
+
+@app.get("/api/analytics/ml/anomalies")
+def ml_anomalies(user=Depends(current_user),db:Session=Depends(get_db)):
+    from .ml import detect_record_anomalies
+    records=db.query(Record).all() if user.role=="officer" else db.query(Record).filter_by(user_id=user.id).all()
+    return {"source":"persisted PostgreSQL tax records","records":detect_record_anomalies(records),"note":"Anomaly indicators support manual review; they do not establish fraud."}
 
 @app.get("/api/datasets/{category}.csv")
 def dataset(category:str):
